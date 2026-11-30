@@ -120,9 +120,14 @@ collect() {
 	done
 }
 
+# 只扫描一次并缓存，避免每个应用重复扫描全部菜单文件造成 XHR 超时
+CACHE="${TMPDIR:-/tmp}/menusort.collect.$$"
+trap 'rm -f "$CACHE" "${CACHE}.tmp"' EXIT HUP INT TERM
+collect > "$CACHE"
+
 # 过滤掉无标题的辅助节点，并按 app 去重（保留第一个有效标题）
 collect_apps() {
-	collect | awk -F'\t' '$2 != "-" && $2 != "" && !seen[$1]++'
+	awk -F'\t' '$2 != "-" && $2 != "" && !seen[$1]++' "$CACHE"
 }
 
 # 排序键：英文(0,小写标题) 在前，中文(1,首字母+标题) 在后
@@ -206,7 +211,7 @@ apply_one() {   # $1=app  $2=order  $3=srcfile
 # 同一 app 可能在多个文件里重复定义（如 lucky / samba4），统一写入同一 order
 apply_all() {
 	app=$1; ord=$2
-	collect | awk -F'\t' -v a="$app" '$1==a && $2!="-" {print $3}' | sort -u | while IFS= read -r f; do
+	awk -F'\t' -v a="$app" '$1==a && $2!="-" {print $3}' "$CACHE" | sort -u | while IFS= read -r f; do
 		apply_one "$app" "$ord" "$f"
 	done
 }
