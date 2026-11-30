@@ -122,8 +122,33 @@ collect() {
 
 # 只扫描一次并缓存，避免每个应用重复扫描全部菜单文件造成 XHR 超时
 CACHE="${TMPDIR:-/tmp}/menusort.collect.$$"
-trap 'rm -f "$CACHE" "${CACHE}.tmp"' EXIT HUP INT TERM
+I18N_CACHE="${TMPDIR:-/tmp}/menusort.i18n.$$"
+trap 'rm -f "$CACHE" "${CACHE}.tmp" "$I18N_CACHE"' EXIT HUP INT TERM
 collect > "$CACHE"
+
+# 界面语言：跟随 LuCI 设置；auto/空按中文固件默认 zh-cn，可用 MENUSORT_LANG 覆盖
+LANG_CODE="${MENUSORT_LANG:-$(uci -q get luci.core.lang 2>/dev/null)}"
+case "$LANG_CODE" in auto|""|zh) LANG_CODE=zh-cn ;; esac
+
+# 用 LuCI i18n 把 msgid 翻译成界面实际显示名，生成 原文<TAB>译文 映射。
+# 这样别人只需安装应用（自带 .lmo 翻译），无需维护别名表即可正确分组排序。
+build_i18n_map() {
+	: > "$I18N_CACHE"
+	command -v lua >/dev/null 2>&1 || return 0
+	awk -F'\t' '{print $2}' "$CACHE" | sort -u | LANG_CODE="$LANG_CODE" lua -e '
+		local ok, i18n = pcall(require, "luci.i18n")
+		if not ok then os.exit(0) end
+		i18n.setlanguage(os.getenv("LANG_CODE") or "zh-cn")
+		for line in io.lines() do
+			line = line:gsub("\r$", "")
+			if line ~= "" then
+				local tr = i18n.translate(line) or line
+				tr = tostring(tr):gsub("[\t\r\n]", " ")
+				if tr ~= line then io.write(line, "\t", tr, "\n") end
+			end
+		end
+	' >> "$I18N_CACHE" 2>/dev/null
+}
 
 # 过滤掉无标题的辅助节点，并按 app 去重（保留第一个有效标题）
 collect_apps() {
@@ -135,10 +160,16 @@ build_keys() {
 	collect_apps | while IFS="$(printf '\t')" read -r app title file; do
 		[ -n "$app" ] || continue
 		case "$app" in *_status) continue ;; esac
-		# 别名（把英文 msgid 映射成界面显示的中文名，用于分组/排序）
+		# 显示名优先级：手工别名表 > 界面 i18n 翻译 > msgid 原文
+		al=""
 		if [ -f "$ALIAS" ]; then
 			al=$(sed -n "s/^$app=//p" "$ALIAS" 2>/dev/null | head -1)
-			[ -n "$al" ] && title="$al"
+		fi
+		if [ -n "$al" ]; then
+			title="$al"
+		else
+			tr=$(awk -F'\t' -v k="$title" '$1 == k { print $2; exit }' "$I18N_CACHE" 2>/dev/null)
+			[ -n "$tr" ] && title="$tr"
 		fi
 		if [ "$(is_english "$title")" = "1" ]; then
 			printf '0\t%s\t%s\t%s\t%s\n' "$(printf '%s' "$title" | tr 'A-Z' 'a-z')" "$title" "$app" "$file"
@@ -224,6 +255,7 @@ if [ "$LIST_ONLY" = "1" ]; then
 	exit 0
 fi
 
+build_i18n_map
 KEYS=$(build_keys)
 [ -n "$KEYS" ] || { echo "未发现 admin/services 菜单项"; exit 3; }
 
