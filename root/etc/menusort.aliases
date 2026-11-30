@@ -12,3 +12,4 @@ emmc-health=健康检测
 lan-wake=局域网设备唤醒
 lan-scanner=局域网设备扫描
 ksgc=缓存回收
+samba4=网络共享++

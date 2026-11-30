@@ -57,6 +57,15 @@ first_cjk() {
 		}'
 }
 
+# 标题是否以英文/数字开头（中英混排如 "Docker 管理器" 归英文组）
+is_english() {
+	printf '%s' "$1" | LC_ALL=C awk '{
+		s=$0; sub(/^[ \t]*/, "", s)
+		c=substr(s, 1, 1)
+		if (c ~ /[A-Za-z0-9]/) print 1; else print 0
+	}'
+}
+
 # 汉字 -> 拼音（无声调）
 pinyin_syllable() {
 	awk -F'\t' -v c="$1" '$1 == c { print $2; exit }' "$PY" 2>/dev/null
@@ -96,28 +105,43 @@ collect() {
 				}
 				if (t == "") t = "-"; if (app != "") printf "%s\t%s\t%s\n", app, t, F
 			}
+			/"admin",[ \t]*"services",[ \t]*appname[ \t]*}/ {
+				# 控制器用变量 appname（如 passwall），按控制器文件名推断 app
+				line=$0
+				app=F; sub(/\.lua$/, "", app)
+				t=""
+				if (match(line, /_[ \t]*\([ \t]*"[^"]*"/)) {
+					t=substr(line, RSTART, RLENGTH)
+					sub(/.*_[ \t]*\([ \t]*"/, "", t); sub(/"$/, "", t)
+				}
+				if (t == "") t = "-"; if (app != "") printf "%s\t%s\t%s\n", app, t, F
+			}
 		' "$f"
 	done
 }
 
+# 过滤掉无标题的辅助节点，并按 app 去重（保留第一个有效标题）
+collect_apps() {
+	collect | awk -F'\t' '$2 != "-" && $2 != "" && !seen[$1]++'
+}
+
 # 排序键：英文(0,小写标题) 在前，中文(1,首字母+标题) 在后
 build_keys() {
-	collect | sort -u -t"$(printf '\t')" -k1,1 | while IFS="$(printf '\t')" read -r app title file; do
+	collect_apps | while IFS="$(printf '\t')" read -r app title file; do
 		[ -n "$app" ] || continue
 		case "$app" in *_status) continue ;; esac
-		[ -n "$title" ] && [ "$title" != "-" ] || continue
 		# 别名（把英文 msgid 映射成界面显示的中文名，用于分组/排序）
 		if [ -f "$ALIAS" ]; then
 			al=$(sed -n "s/^$app=//p" "$ALIAS" 2>/dev/null | head -1)
 			[ -n "$al" ] && title="$al"
 		fi
-		cjk=$(first_cjk "$title")
-		if [ -n "$cjk" ]; then
+		if [ "$(is_english "$title")" = "1" ]; then
+			printf '0\t%s\t%s\t%s\t%s\n' "$(printf '%s' "$title" | tr 'A-Z' 'a-z')" "$title" "$app" "$file"
+		else
+			cjk=$(first_cjk "$title")
 			syl=$(pinyin_syllable "$cjk")
 			[ -n "$syl" ] || syl="zzzz"
 			printf '1\t%s\t%s\t%s\t%s\n' "$syl" "$title" "$app" "$file"
-		else
-			printf '0\t%s\t%s\t%s\t%s\n' "$(printf '%s' "$title" | tr 'A-Z' 'a-z')" "$title" "$app" "$file"
 		fi
 	done | sort -t"$(printf '\t')" -k1,1n -k2,2 -k3,3
 }
@@ -129,29 +153,67 @@ apply_one() {   # $1=app  $2=order  $3=srcfile
 	case "$file" in
 		*.json)
 			f="$MD/$file"
+			# 有 order 就替换；没有就插入（如 zz-samba4-label.json / luci-app-samba4.json）
 			awk -v k="\"admin/services/$app\"" -v n="$ord" '
-				index($0, k) { inblk=1 }
-				inblk && /"order"[ \t]*:/ { sub(/"order"[ \t]*:[ \t]*-?[0-9]+/, "\"order\": " n); inblk=0 }
-				{ print }
+				BEGIN { inblk=0; cnt=0; found=0; depth=0 }
+				!inblk {
+					if (index($0, k)) {
+						inblk=1; cnt=0; found=0
+						buf[++cnt]=$0
+						s=$0; o=gsub(/[{]/, "", s); c=gsub(/[}]/, "", s); depth=o-c
+						if (depth <= 0) {
+							line=$0
+							if (index(line, "\"order\"")) sub(/"order"[ \t]*:[ \t]*-?[0-9]+/, "\"order\": " n, line)
+							print line; inblk=0; next
+						}
+						next
+					}
+					print; next
+				}
+				inblk {
+					buf[++cnt]=$0
+					if (index($0, "\"order\"")) found=1
+					s=$0; o=gsub(/[{]/, "", s); c=gsub(/[}]/, "", s); depth+=o-c
+					if (depth <= 0) {
+						if (!found) {
+							print buf[1]
+							print "\t\t\"order\": " n ","
+							for (i=2; i<=cnt; i++) print buf[i]
+						} else {
+							for (i=1; i<=cnt; i++) {
+								line=buf[i]
+								if (index(line, "\"order\"")) sub(/"order"[ \t]*:[ \t]*-?[0-9]+/, "\"order\": " n, line)
+								print line
+							}
+						}
+						inblk=0; cnt=0; found=0; depth=0
+					}
+				}
+				END { if (inblk) for (i=1; i<=cnt; i++) print buf[i] }
 			' "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f"
 			;;
 		*.lua)
 			f="$LC/$file"
 			if [ "$app" = "passwall" ]; then
-				sed -i '/services", appname}/ s/,[[:space:]]*-\{0,1\}[0-9]\{1,\})/, '"$ord"')/' "$f" 2>/dev/null
+				sed -i '/services", appname[[:space:]]*}/ s/,[[:space:]]*-\{0,1\}[0-9]\{1,\})/, '"$ord"')/' "$f" 2>/dev/null
 			else
-				sed -i '/"services", "'"$app"'"}/ s/,[[:space:]]*-\{0,1\}[0-9]\{1,\})/, '"$ord"')/' "$f" 2>/dev/null
+				sed -i '/"services", "'"$app"'"[[:space:]]*}/ s/,[[:space:]]*-\{0,1\}[0-9]\{1,\})/, '"$ord"')/' "$f" 2>/dev/null
 			fi
 			;;
 	esac
 }
 
+# 同一 app 可能在多个文件里重复定义（如 lucky / samba4），统一写入同一 order
+apply_all() {
+	app=$1; ord=$2
+	collect | awk -F'\t' -v a="$app" '$1==a && $2!="-" {print $3}' | sort -u | while IFS= read -r f; do
+		apply_one "$app" "$ord" "$f"
+	done
+}
+
 if [ "$LIST_ONLY" = "1" ]; then
 	echo "== 扫描到的服务菜单应用（运行时）=="
-	collect | sort -u -t"$(printf '\t')" -k1,1 | while IFS="$(printf '\t')" read -r app title file; do
-		[ -n "$app" ] || continue
-		case "$app" in *_status) continue ;; esac
-		[ -n "$title" ] && [ "$title" != "-" ] || continue
+	collect_apps | while IFS="$(printf '\t')" read -r app title file; do
 		printf '  %-24s %-24s %s\n' "$app" "$title" "$file"
 	done
 	exit 0
@@ -173,7 +235,7 @@ done
 i=10
 printf '%s\n' "$KEYS" | while IFS="$(printf '\t')" read -r grp k1 title app file; do
 	[ -n "$app" ] || continue
-	apply_one "$app" "$i" "$file"
+	apply_all "$app" "$i"
 	i=$((i + 10))
 done
 
