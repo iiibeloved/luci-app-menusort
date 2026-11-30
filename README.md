@@ -52,6 +52,16 @@ menusort --list
 > 测试方法：随便新建一个 `/usr/share/luci/menu.d/luci-app-zzz.json`，
 > 再执行 `menusort --dry-run`，能看到它被自动排进列表里 —— 说明没有写死。
 
+### 显示名来源（通用性关键）
+
+扫描到的是菜单的 **msgid（英文原文）**，但界面显示的是 **i18n 翻译后的名字**。排序按「界面实际显示名」进行，显示名按以下优先级确定：
+
+1. `/etc/menusort.aliases` 手工别名（`app=显示名`）——最高优先级，用于个性化命名；
+2. **LuCI 自带 i18n 翻译**——按界面语言自动把 msgid 翻译成显示名（`auto` 默认按 `zh-cn`）；
+3. msgid 原文——未命中翻译时按原文（英文字母序）处理。
+
+这意味着：**别人只需安装应用（自带 `.lmo` 翻译文件），无需维护任何别名表，就能按界面显示名正确排序**。别名表只是可选的个性化补充，留空也能正常工作。可用 `MENUSORT_LANG` 环境变量强制指定语言（如 `MENUSORT_LANG=en`）。
+
 ## 三、排序规则
 
 1. **英文名应用**在前，按英文名字母序（忽略大小写）；
@@ -74,9 +84,9 @@ KaiPlus → KSpeeder → Lucky → Navidrome → OpenClash → PassWall → UPnP
 到 [Releases](https://github.com/iiibeloved/luci-app-menusort/releases) 下载 `luci-app-menusort_*_all.ipk`，然后：
 
 ```sh
-opkg install /tmp/luci-app-menusort_1.0.7-1_all.ipk
+opkg install /tmp/luci-app-menusort_1.0.8-1_all.ipk
 # 若依赖检查报错：
-opkg install --force-depends /tmp/luci-app-menusort_1.0.7-1_all.ipk
+opkg install --force-depends /tmp/luci-app-menusort_1.0.8-1_all.ipk
 ```
 
 Architecture = `all`，**任何架构**（x86_64 / arm64 / mips…）都能装。
@@ -167,14 +177,14 @@ baidudrive=百度网盘
 无需 OpenWrt SDK：
 
 ```sh
-VERSION=1.0.7 RELEASE=1 sh scripts/build-ipk.sh
-# 产物：dist/luci-app-menusort_1.0.7-1_all.ipk（含 sha256）
+VERSION=1.0.8 RELEASE=1 sh scripts/build-ipk.sh
+# 产物：dist/luci-app-menusort_1.0.8-1_all.ipk（含 sha256）
 ```
 
 打 tag 会自动构建并发布到 Release：
 
 ```sh
-git tag v1.0.7 && git push origin v1.0.7
+git tag v1.0.8 && git push origin v1.0.8
 ```
 
 ## 十、架构与系统兼容性
