@@ -35,6 +35,16 @@ So a newly installed app is picked up automatically — just click sort again. N
 menusort --list      # show what was discovered (no changes)
 ```
 
+### Display name source (universality)
+
+The scan yields menu **msgids (English source strings)**, but the UI shows **i18n-translated names**. Sorting uses the name actually shown in the UI, resolved in this order:
+
+1. `/etc/menusort.aliases` manual aliases (`app=display name`) — highest priority, for custom naming;
+2. **LuCI built-in i18n** — translates the msgid into the current UI language (`auto` defaults to `zh-cn`);
+3. the raw msgid — alphabetically when no translation exists.
+
+So **other users only need to install their apps (with `.lmo` translations) — no alias table to maintain**. The alias file is an optional customization and can be left empty. Force a language with `MENUSORT_LANG` (e.g. `MENUSORT_LANG=en`).
+
 ## Sorting rules
 
 1. **English apps first**, alphabetical (case-insensitive);
@@ -54,9 +64,9 @@ KaiPlus → KSpeeder → Lucky → Navidrome → OpenClash → PassWall → UPnP
 
 ```sh
 # download the ipk from Releases, then
-opkg install luci-app-menusort_1.0.7-1_all.ipk
+opkg install luci-app-menusort_1.0.8-1_all.ipk
 # if dependency check complains:
-opkg install --force-depends luci-app-menusort_1.0.7-1_all.ipk
+opkg install --force-depends luci-app-menusort_1.0.8-1_all.ipk
 ```
 
 Architecture is `all` — installable on **any** platform (x86_64 / arm64 / mips …).
@@ -114,8 +124,8 @@ Package upgrades may reset `order` — just click sort again.
 ## Build ipk without the SDK
 
 ```sh
-VERSION=1.0.7 RELEASE=1 sh scripts/build-ipk.sh
-# output: dist/luci-app-menusort_1.0.7-1_all.ipk (+ sha256)
+VERSION=1.0.8 RELEASE=1 sh scripts/build-ipk.sh
+# output: dist/luci-app-menusort_1.0.8-1_all.ipk (+ sha256)
 ```
 
 Pushing a `v*` tag builds and publishes automatically via GitHub Actions.
