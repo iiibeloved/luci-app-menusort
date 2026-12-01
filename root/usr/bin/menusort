@@ -17,6 +17,7 @@
 #  说明：应用列表不是写死的 —— 每次运行都会重新扫描
 #        /usr/share/luci/menu.d/*.json 与 /usr/lib/lua/luci/controller/*.lua，
 #        因此新装/卸载应用后直接再点一次排序即可。
+#        Lua 控制器同时支持单行与跨行书写的 entry()（标题/order 在后续行）。
 #
 #  环境变量（测试用）：MENUSORT_MD / MENUSORT_LC / MENUSORT_PY / MENUSORT_LOG
 # =============================================================================
@@ -94,28 +95,45 @@ collect() {
 	done
 	for f in "$LC"/*.lua; do
 		[ -f "$f" ] || continue
-		awk -v F="$(basename "$f")" '
-			/"admin",[ \t]*"services",[ \t]*"[A-Za-z0-9_.-]+"[ \t]*}/ {
-				line=$0
-				app=line; sub(/.*"services",[ \t]*"/, "", app); sub(/".*/, "", app)
-				t=""
-				if (match(line, /_[ \t]*\([ \t]*"[^"]*"/)) {
-					t=substr(line, RSTART, RLENGTH)
-					sub(/.*_[ \t]*\([ \t]*"/, "", t); sub(/"$/, "", t)
-				}
-				if (t == "") t = "-"; if (app != "") printf "%s\t%s\t%s\n", app, t, F
+		# 顶层 entry() 常跨行书写（标题 _(...) 与 order 落在后续行，如 adguardhome），
+		# 这里按括号配对收集完整 entry 块，再从块内提取标题；最多跟进 8 行防止误吞。
+		awk -v F="$(basename "$f")" -v BASE="$(basename "$f" .lua)" '
+			function delta(s,   t, o, c) {
+				t = s; o = gsub(/[(]/, "", t); c = gsub(/[)]/, "", t)
+				return o - c
 			}
-			/"admin",[ \t]*"services",[ \t]*appname[ \t]*}/ {
-				# 控制器用变量 appname（如 passwall），按控制器文件名推断 app
-				line=$0
-				app=F; sub(/\.lua$/, "", app)
-				t=""
-				if (match(line, /_[ \t]*\([ \t]*"[^"]*"/)) {
-					t=substr(line, RSTART, RLENGTH)
-					sub(/.*_[ \t]*\([ \t]*"/, "", t); sub(/"$/, "", t)
+			function grab_title(s,   m) {
+				if (title != "") return
+				if (match(s, /_[ \t]*\([ \t]*"[^"]*"/)) {
+					m = substr(s, RSTART, RLENGTH)
+					sub(/.*_[ \t]*\([ \t]*"/, "", m); sub(/"$/, "", m)
+					title = m
 				}
-				if (t == "") t = "-"; if (app != "") printf "%s\t%s\t%s\n", app, t, F
 			}
+			function emit() {
+				if (app != "") printf "%s\t%s\t%s\n", app, (title == "" ? "-" : title), F
+				app = ""; title = ""
+			}
+			{
+				line = $0
+				if (inblk) {
+					grab_title(line); d += delta(line); nl++
+					if (d <= 0 || nl >= 8) { emit(); inblk = 0; d = 0; nl = 0 }
+					next
+				}
+				if (line ~ /"admin"[ \t]*,[ \t]*"services"[ \t]*,[ \t]*"[A-Za-z0-9_.-]+"[ \t]*}/) {
+					app = line
+					sub(/.*"services"[ \t]*,[ \t]*"/, "", app); sub(/".*/, "", app)
+				} else if (line ~ /"admin"[ \t]*,[ \t]*"services"[ \t]*,[ \t]*appname[ \t]*}/) {
+					app = BASE
+				} else {
+					next
+				}
+				title = ""; grab_title(line)
+				d = delta(line); nl = 1
+				if (d <= 0) { emit(); d = 0; nl = 0 } else inblk = 1
+			}
+			END { if (inblk) emit() }
 		' "$f"
 	done
 }
@@ -230,11 +248,62 @@ apply_one() {   # $1=app  $2=order  $3=srcfile
 			;;
 		*.lua)
 			f="$LC/$file"
-			if [ "$app" = "passwall" ]; then
-				sed -i '/services", appname[[:space:]]*}/ s/,[[:space:]]*-\{0,1\}[0-9]\{1,\})/, '"$ord"')/' "$f" 2>/dev/null
-			else
-				sed -i '/"services", "'"$app"'"[[:space:]]*}/ s/,[[:space:]]*-\{0,1\}[0-9]\{1,\})/, '"$ord"')/' "$f" 2>/dev/null
-			fi
+			base=$(basename "$file" .lua)
+			# 与 collect 同理：定位整个顶层 entry 块后，在块内替换 order 数字；
+			# 若 entry 原本没写 order，则在收尾的 ")" 前补写（等效 JSON 分支的插入）。
+			awk -v app="$app" -v base="$base" -v ord="$ord" '
+				function delta(s,   t, o, c) {
+					t = s; o = gsub(/[(]/, "", t); c = gsub(/[)]/, "", t)
+					return o - c
+				}
+				function is_top(line,   a) {
+					if (line ~ /"admin"[ \t]*,[ \t]*"services"[ \t]*,[ \t]*"[A-Za-z0-9_.-]+"[ \t]*}/) {
+						a = line
+						sub(/.*"services"[ \t]*,[ \t]*"/, "", a); sub(/".*/, "", a)
+						return (a == app)
+					}
+					if (line ~ /"admin"[ \t]*,[ \t]*"services"[ \t]*,[ \t]*appname[ \t]*}/)
+						return (app == base)
+					return 0
+				}
+				function flush(   i, l, last, k, p) {
+					last = 0
+					for (i = 1; i <= cnt; i++)
+						if (buf[i] ~ /,[ \t]*-?[0-9]+[ \t]*\)/) last = i
+					if (last > 0) {
+						l = buf[last]
+						sub(/,[ \t]*-?[0-9]+[ \t]*\)/, ", " ord ")", l)
+						buf[last] = l
+					} else {
+						for (i = 1; i <= cnt; i++)
+							if (buf[i] ~ /_[ \t]*\([ \t]*"[^"]*"/) last = i
+						if (last > 0) {
+							l = buf[last]; p = 0
+							for (k = 1; k <= length(l); k++)
+								if (substr(l, k, 1) == ")") p = k
+							if (p > 0) buf[last] = substr(l, 1, p - 1) ", " ord substr(l, p)
+						}
+					}
+					for (i = 1; i <= cnt; i++) print buf[i]
+					cnt = 0
+				}
+				BEGIN { inblk = 0; cnt = 0; d = 0; nl = 0 }
+				{
+					line = $0
+					if (inblk) {
+						buf[++cnt] = line; d += delta(line); nl++
+						if (d <= 0 || nl >= 8) { flush(); inblk = 0; d = 0; nl = 0 }
+						next
+					}
+					if (is_top(line)) {
+						inblk = 1; cnt = 0; nl = 1; buf[++cnt] = line; d = delta(line)
+						if (d <= 0) { flush(); inblk = 0; d = 0; nl = 0 }
+						next
+					}
+					print
+				}
+				END { if (inblk) flush() }
+			' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 			;;
 	esac
 }
